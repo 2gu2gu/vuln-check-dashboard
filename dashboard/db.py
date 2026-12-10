@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS campaign_nodes (
     -- 보드에 놓인 자리(자유 배치). -1 은 아직 안 정함 — '정렬' 이 놓아 준다
     x REAL NOT NULL DEFAULT -1,
     y REAL NOT NULL DEFAULT -1,
+    color TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS campaign_edges (
@@ -113,6 +114,7 @@ CREATE TABLE IF NOT EXISTS campaign_edges (
     src INTEGER NOT NULL REFERENCES campaign_nodes(id) ON DELETE CASCADE,
     dst INTEGER NOT NULL REFERENCES campaign_nodes(id) ON DELETE CASCADE,
     label TEXT NOT NULL DEFAULT '',
+    how TEXT NOT NULL DEFAULT '',
     UNIQUE (src, dst)
 );
 -- NVD 조회 결과. 버튼을 누를 때만 채운다(dashboard/cve.py)
@@ -185,6 +187,9 @@ MIGRATIONS = [
     # 카드마다 놓인 자리를 들고 있는다. -1 은 아직 자리를 안 정했다는 뜻 — 그때는 '정렬' 이 놓는다
     ("campaign_nodes", "x", "REAL NOT NULL DEFAULT -1"),
     ("campaign_nodes", "y", "REAL NOT NULL DEFAULT -1"),
+    # 수사 지도(12-10): 선이 어디서 왔나(사람·자동·가설·끊김)와 목표마다 고른 색
+    ("campaign_edges", "how", "TEXT NOT NULL DEFAULT ''"),
+    ("campaign_nodes", "color", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 
@@ -195,6 +200,10 @@ ONCE = [
     # 카드는 자리가 픽셀로 저장돼 있어, 같은 비율로 밀어 줘야 전과 같은 띠에 남는다.
     ("lane_w_260_to_360",
      "UPDATE campaign_nodes SET x = x * 360.0 / 260.0 WHERE x >= 0"),
+    # 선 출처 칸이 생기기 전에 그어진 선 — make_campaign 이 붙이는 근거 셋이면 자동, 아니면 사람
+    ("edge_how_backfill",
+     "UPDATE campaign_edges SET how = CASE WHEN label IN ('버전이 맞음', '같은 제품', '이걸로 가능') "
+     "THEN 'auto' ELSE 'human' END WHERE how = ''"),
 ]
 
 

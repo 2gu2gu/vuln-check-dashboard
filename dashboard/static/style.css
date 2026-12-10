@@ -34,6 +34,8 @@
   --sev-medium: #A77B1C;
   --sev-low: #3E6A8E;
   --sev-info: #6B6B6B;
+  /* 수사 지도(12-10) — 사람 채택 선, 점의 확인 정도(코드 확인 · 추정 · 미확인) */
+  --mp-human: #2F5577; --mp-code: #6E8FAD; --mp-guess: #A9BED0; --mp-none: #C9C6BE;
 
   --radius: 8px;
   --font: "Pretendard Variable", Pretendard, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif;
@@ -53,6 +55,7 @@
   --mark: #8A6D1F; --mark-ink: #FFF3CC;
   --find: #8A6D1F; --find-at: #C2791A;
   --sev-critical: #E0899A; --sev-high: #E39A78; --sev-medium: #D9B65E; --sev-low: #8DB4D4; --sev-info: #A3A3A3;
+  --mp-human: #C9DDF0; --mp-code: #7E9DB8; --mp-guess: #55697A; --mp-none: #4A4A4A;
   color-scheme: dark;
 }
 
@@ -759,6 +762,83 @@ html { scroll-behavior: smooth; }
 .cp-cand.on-board::after { content: "보드에 있음"; display: inline-block; margin-left: 6px; font-size: 10.5px; color: var(--accent); }
 
 .cp-main { min-width: 0; }
+/* ── 수사 지도(12-10) ─────────────────────────────────
+   참고 화면처럼 작은 점·얇은 선·옅은 안내선. 점 색은 확인 정도(확인 진하게 → 미확인 회색),
+   선 모양은 출처(사람 채택·자동 근거·가설·끊긴 길), 굵은 선은 '확인' 만으로 목표까지 가는 길 */
+.mp-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; }
+.mp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mp-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--line);
+           border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; }
+.mp-chip i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+.mp-chip.on, #mp-fold.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.mp-board { position: relative; }
+.mp-scroll { overflow: auto; height: clamp(380px, 70vh, 760px); border: 1px solid var(--line);
+             border-radius: var(--radius); background: var(--surface); }
+.mp-board.over .mp-scroll { outline: 2px dashed var(--accent); outline-offset: -4px; }
+.mp-board.mp-linking .mp-n { cursor: crosshair; }
+.mp-svg { display: block; font-family: var(--font); }
+.mp-colname { font-size: 12px; font-weight: 600; fill: var(--text); }
+.mp-colid { font-size: 9.5px; fill: var(--sub); font-family: var(--mono); }
+.mp-col { stroke: var(--line); stroke-dasharray: 2 4; }
+.mp-sep { stroke: var(--line); }
+.mp-rowline { stroke: var(--line); opacity: .45; }
+.mp-group { font-size: 11px; font-weight: 700; fill: var(--sub); }
+.mp-row { font-size: 11.5px; fill: var(--text); }
+.mp-e { fill: none; stroke: var(--accent); stroke-width: 1; opacity: .4; transition: opacity .12s, stroke-width .12s; }
+.mp-e.human { stroke: var(--mp-human); stroke-width: 1.6; opacity: .85; }
+.mp-e.hypo { stroke-dasharray: 4 3; opacity: .55; }
+.mp-e.broken { stroke: var(--sub); opacity: .5; }
+.mp-e.back { stroke: var(--sub); stroke-dasharray: 3 4; opacity: .5; }
+.mp-e.path { stroke-width: 3; opacity: .85; stroke-linecap: round; }
+.mp-e.lit { opacity: 1; stroke-width: 2.2; }
+.mp-cut { fill: none; stroke: var(--sub); stroke-width: 1.4; }
+.mp-dim { opacity: .08 !important; }
+.mp-n { cursor: pointer; outline: none; }
+.mp-label { font-size: 11.5px; fill: var(--text); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
+.mp-n.k-goal .mp-label, .mp-n:hover .mp-label, .mp-n:focus .mp-label, .mp-n.on .mp-label { font-weight: 700; }
+.mp-n.st-guess .mp-label, .mp-n.st-none .mp-label { fill: var(--sub); }
+.mp-n.k-goal .mp-label { fill: var(--text); }
+.mp-fnd { fill: var(--accent); }
+.mp-cve { fill: var(--surface); stroke: var(--accent); stroke-width: 1.6; }
+.mp-obs { fill: var(--surface); stroke: var(--accent); stroke-width: 1.3; stroke-dasharray: 2 2; }
+.mp-obs-dot { fill: var(--accent); }
+.mp-man { fill: var(--surface); stroke: var(--sub); stroke-width: 1.4; }
+.mp-goal { fill: var(--sev-critical); }
+.mp-n.st-code .mp-fnd, .mp-n.st-code .mp-obs-dot { fill: var(--mp-code); }
+.mp-n.st-code .mp-cve, .mp-n.st-code .mp-obs { stroke: var(--mp-code); }
+.mp-n.st-guess .mp-fnd, .mp-n.st-guess .mp-obs-dot { fill: var(--mp-guess); }
+.mp-n.st-guess .mp-cve, .mp-n.st-guess .mp-obs { stroke: var(--mp-guess); }
+.mp-n.st-none .mp-fnd, .mp-n.st-none .mp-obs-dot { fill: var(--mp-none); }
+.mp-n.st-none .mp-cve, .mp-n.st-none .mp-obs { stroke: var(--mp-none); }
+.mp-n.on .mp-fnd, .mp-n.on .mp-cve, .mp-n.on .mp-obs, .mp-n.on .mp-goal, .mp-n.on .mp-man { stroke: var(--text); stroke-width: 2; }
+.mp-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 8px 2px 12px; font-size: 12px; color: var(--sub); }
+.mp-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.mp-legend svg { overflow: visible; }
+.mp-pop { position: absolute; z-index: 20; width: 300px; padding: 10px 12px; font-size: 13px; pointer-events: none;
+          background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.14); }
+.mp-pop.pinned { width: 380px; pointer-events: auto; }
+.mp-pop-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.mp-pop-head .cp-x { margin-left: auto; }
+.mp-pop-title { margin: 2px 0; font-size: 14px; font-weight: 700; word-break: break-all; }
+.mp-pop-sub { word-break: break-all; }
+.mp-pop-note { margin-top: 6px; }
+.mp-pop-edit { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.mp-pop-edit textarea { width: 100%; font: inherit; font-size: 12.5px; }
+.mp-field { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--sub); }
+.mp-pop-edges { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow: auto; }
+.mp-pop-edges li { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto 84px 18px; gap: 4px; align-items: center; font-size: 12px; }
+.mp-pop-edges select, .mp-pop-edges input { font: inherit; font-size: 11.5px; padding: 1px 3px; min-width: 0; }
+.mp-other { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-pop-btns { display: flex; justify-content: space-between; gap: 6px; }
+.mp-pop .btn.small, .mp-goals .btn.small { padding: 3px 9px; font-size: 12px; }
+.mp-goals { padding: 12px 14px; }
+.mp-goals ul { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.mp-goals li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+.mp-sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.mp-why { flex: 1 1 240px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-rename { flex-basis: 100%; display: flex; align-items: center; gap: 6px; padding-left: 18px; }
+.mp-swatch { width: 20px; height: 20px; border-radius: 5px; border: 2px solid transparent; cursor: pointer; }
+.mp-swatch.on { border-color: var(--text); }
 /* 보드는 창 하나만큼만 도려내고 새로 밀어 본다. 크기를 못 박아 놓으면 보드가 쪽 전심이 되고,
    그 위에 뜨운 크게·작게와 미니맵이 아래 국석으로 내려가 화면 밖에 서 버린다(11-22 사용자 지적) */
 .cp-scroll { overflow: auto; height: clamp(380px, 70vh, 760px); padding-bottom: 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }

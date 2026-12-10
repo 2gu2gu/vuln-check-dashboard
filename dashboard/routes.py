@@ -1343,7 +1343,7 @@ def campaign_node_update(cid, nid):
     f = request.form
     return _campaign_json(cid, lambda db: campaign.update_node(
         db, cid, nid, tactic=f.get("tactic"), status=f.get("status"), note=f.get("note"), title=f.get("title"),
-        x=f.get("x", type=float), y=f.get("y", type=float)))
+        color=f.get("color"), x=f.get("x", type=float), y=f.get("y", type=float)))
 
 
 @bp.post("/campaigns/<int:cid>/arrange")
@@ -1364,12 +1364,19 @@ def campaign_node_delete(cid, nid):
 def campaign_edge_add(cid):
     f = request.form
     return _campaign_json(cid, lambda db: campaign.add_edge(
-        db, cid, f.get("src", type=int), f.get("dst", type=int), f.get("label", "")))
+        db, cid, f.get("src", type=int), f.get("dst", type=int), f.get("label", ""), how=f.get("how", "human")))
 
 
 @bp.post("/campaigns/<int:cid>/edges/<int:eid>")
 def campaign_edge_update(cid, eid):
-    return _campaign_json(cid, lambda db: campaign.update_edge(db, cid, eid, request.form.get("label", "")))
+    f = request.form
+    return _campaign_json(cid, lambda db: campaign.update_edge(db, cid, eid, f.get("label"), f.get("how")))
+
+
+@bp.post("/campaigns/<int:cid>/goals/<int:gid>/adopt")
+def campaign_goal_adopt(cid, gid):
+    """수사 지도의 [채택] — 그 목표로 가는 길의 자동 근거 선을 사람 채택으로 올린다."""
+    return _campaign_json(cid, lambda db: campaign.adopt(db, cid, gid))
 
 
 @bp.post("/campaigns/<int:cid>/edges/<int:eid>/delete")
@@ -2006,13 +2013,13 @@ def _mcp_make_campaign(a):
     for nid, tac, label, product, tech in cve_nodes:
         home = next((v for k, v in seen_of.items() if product.startswith(k)), None)
         if home:
-            campaign.add_edge(db, cid, home, nid, "버전이 맞음")
+            campaign.add_edge(db, cid, home, nid, "버전이 맞음", how="auto")
             drawn += 1
         words = cve.nicknames(product)
         for fid, row, _n in finding_nodes:
             hay = " ".join([row["title"], row["location"], (row["evidence"] or "")[:2000]]).lower()
             if any(w in hay for w in words):
-                campaign.add_edge(db, cid, nid, fid, "같은 제품")
+                campaign.add_edge(db, cid, nid, fid, "같은 제품", how="auto")
                 drawn += 1
 
     # ⑤ 목표 — 이 결과들로 **무엇을 할 수 있게 되는가**. 목표마다 그걸 가능하게 한 결과를 달아 둔다.
@@ -2028,7 +2035,7 @@ def _mcp_make_campaign(a):
         gid = campaign.add_node(db, cid, "goal", g["tactic"], g["title"], ref=g["title"],
                                 sub=f"가능하게 한 것 {len(mine)}가지", status="추정", note=g["why"])
         for src, _row in mine:
-            campaign.add_edge(db, cid, src, gid, "이걸로 가능")
+            campaign.add_edge(db, cid, src, gid, "이걸로 가능", how="auto")
             drawn += 1
         goals.append((g["title"], [r["title"] for _i, r in mine if r is not None]))
 

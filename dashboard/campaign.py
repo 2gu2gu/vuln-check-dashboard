@@ -14,7 +14,9 @@
 노드는 놓을 때의 제목·상태를 **복사해 둔다**. 결과를 지우거나 다시 돌려도 발표용 흐름이 깨지지 않게.
 선의 label 은 '앞 단계에서 얻어 다음 단계에 넘긴 것'(JWT_SECRET, ADMIN 토큰 …)을 적는 자리다.
 """
+import re
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from .attack import TACTIC_NAME, TACTIC_ORDER
 
@@ -23,6 +25,15 @@ KINDS = {"finding": "결과", "observed": "관찰한 버전", "cve": "CVE", "mod
          # 캠페인스럽게). 결과에서 '이걸로 가능' 선이 들어온다. 사람이 손으로도 놓는다
          "goal": "목표"}
 STATUSES = ("확인", "코드 확인", "추정", "미확인")
+
+# 선이 어디서 왔나 — 수사 지도에서 선 모양을 가른다(12-10 사용자: 참고 화면처럼).
+#   human   사람이 그었거나, 자동으로 그어진 것을 사람이 채택했다      진한 실선
+#   auto    make_campaign(MCP)이 근거를 들어 그었다                    옅은 실선
+#   hypo    아직 가설 — 이어질 것 같지만 확인 전                        점선
+#   broken  끊긴 길 — 버전은 맞는데 조건이 안 맞아 여기서 막힌다        회색, 가운데 ×
+EDGE_HOW = {"human": "사람 채택", "auto": "자동 근거", "hypo": "가설", "broken": "끊긴 길"}
+# make_campaign 이 붙이는 근거 셋. 칸이 생기기 전에 그어진 선은 이 라벨로 자동인지 가린다(db.ONCE)
+AUTO_LABELS = ("버전이 맞음", "같은 제품", "이걸로 가능")
 
 
 def _now():
@@ -60,6 +71,8 @@ def state(db, cid):
     edges = [dict(r) for r in db.execute("SELECT * FROM campaign_edges WHERE campaign_id = ? ORDER BY id", [cid])]
     for n in nodes:
         n["kind_label"] = KINDS.get(n["kind"], n["kind"])
+    for e in edges:
+        e["how"] = e.get("how") or "human"
     # 자리를 아직 안 정한 카드(-1)는 여기서 띠 안에 놓아 준다 — 화면이 빈 자리를 몰라도 되게
     blank = [n for n in nodes if n["x"] < 0 or n["y"] < 0]
     if blank:
@@ -67,9 +80,153 @@ def state(db, cid):
         for n in blank:
             n["x"], n["y"] = spots.get(n["id"], (0.0, float(TOP)))
         place(db, cid, [(n["id"], n["x"], n["y"]) for n in blank])
+    rows = lay_rows(nodes, edges)
     return {"id": c["id"], "name": c["name"], "goal": c["goal"], "target_id": c["target_id"],
-            "nodes": nodes, "edges": edges,
+            "nodes": nodes, "edges": edges, "rows": rows,
+            "path": attack_path(nodes, edges), "reach": reach(nodes, edges),
             "tactics": sorted({n["tactic"] for n in nodes}, key=lambda t: TACTIC_ORDER.get(t, 99))}
+
+
+# ── 수사 지도 ────────────────────────────────────────────────
+# 가로는 전술 순서(정찰 → … → 영향), 세로는 **개체별 줄**이다 — 자산(호스트) 묶음 안에
+# 제품 줄(Tomcat 10.1.1, log4j-core 2.14.1 …), 그 밖의 결과 줄, 맨 아래 목표 줄.
+# 참고 화면(포렌식 도구의 수사 지도)이 '시간 × 개체' 로 그리던 것을 딸깍이 데이터에 옮겼다.
+# 줄은 서버가 정한다 — 화면은 받은 대로 그리기만 해서, 같은 데이터면 늘 같은 그림이 나온다.
+_URL = re.compile(r"https?://[^\s/?#<>]+")
+_KIND_ORDER = {"observed": 0, "cve": 1, "module": 2, "finding": 3, "manual": 4, "goal": 5}
+GOAL_GROUP = "목표"
+OTHER_ROW = "진단 결과"
+
+
+def _host(text) -> str:
+    m = _URL.search(text or "")
+    return (urlsplit(m.group(0)).hostname or "") if m else ""
+
+
+def _product(n) -> str:
+    """이 노드가 어느 제품 이야기인가. 관찰한 버전은 제목, CVE 는 부제(제품·버전)가 제품이다."""
+    if n["kind"] == "observed":
+        return n["title"]
+    if n["kind"] == "cve":
+        return n["sub"] or ""
+    return ""
+
+
+def lay_rows(nodes, edges) -> list:
+    """노드마다 줄을 정해 n["row"] 에 번호를 넣고, 줄 목록 [{group, label}] 을 돌려준다.
+
+    - 호스트는 노드 글(주소)에서 뽑는다. CVE 처럼 주소가 없으면 이어진 노드의 호스트를 빌린다
+      (관찰한 버전을 먼저 본다). 그래도 없으면 가장 많이 나온 호스트에 둔다.
+    - 결과는 CVE 에서 선이 들어오면 그 CVE 의 제품 줄에, 아니면 '진단 결과' 줄에 놓인다.
+    - 제품 이름은 대소문자·띄어쓰기를 무시하고 같은 줄로 본다(관찰한 'Apache Tomcat 10.1.1' 과
+      CVE 부제 'apache tomcat 10.1.1' 이 한 줄).
+    """
+    by = {n["id"]: n for n in nodes}
+    near = {n["id"]: [] for n in nodes}
+    into = {n["id"]: [] for n in nodes}
+    for e in edges:
+        if e["src"] in by and e["dst"] in by:
+            near[e["src"]].append(e["dst"])
+            near[e["dst"]].append(e["src"])
+            into[e["dst"]].append(e["src"])
+
+    host = {n["id"]: _host(n["sub"]) or _host(n["title"]) for n in nodes}
+    for n in nodes:
+        if not host[n["id"]] and n["kind"] != "goal":
+            got = sorted((m for m in near[n["id"]] if host.get(m)),
+                         key=lambda m: _KIND_ORDER.get(by[m]["kind"], 9))
+            if got:
+                host[n["id"]] = host[got[0]]
+    seen = [h for h in host.values() if h]
+    common = max(set(seen), key=seen.count) if seen else "대상"
+    prod = {n["id"]: _product(n) for n in nodes}
+    for n in nodes:
+        if n["kind"] == "finding" and not prod[n["id"]]:
+            src = [m for m in into[n["id"]] if by[m]["kind"] == "cve" and prod[m]]
+            if src:
+                prod[n["id"]] = prod[src[0]]
+
+    def key(s):
+        return re.sub(r"\s+", " ", (s or "").strip().lower())
+
+    order = sorted(nodes, key=lambda n: (TACTIC_ORDER.get(n["tactic"], 99), _KIND_ORDER.get(n["kind"], 9), n["id"]))
+    groups, rows, index = [], [], {}
+    for n in order:
+        if n["kind"] == "goal":
+            g, label, k = GOAL_GROUP, GOAL_GROUP, (GOAL_GROUP, "")
+        else:
+            g = host[n["id"]] or common
+            label = prod[n["id"]] or OTHER_ROW
+            k = (g, key(label))
+        if g not in groups:
+            groups.append(g)
+        if k not in index:
+            index[k] = len(rows)
+            rows.append({"group": g, "label": label, "key": k})
+        n["row"] = index[k]
+    # 묶음 순서 → 묶음 안에서 제품 줄 먼저, '진단 결과' 줄 다음. 목표 묶음은 늘 맨 아래
+    first = list(groups)                 # 정렬하는 동안에는 목록이 비어 보여 index 를 못 쓴다
+    groups.sort(key=lambda g: (g == GOAL_GROUP, first.index(g)))
+    ranked = sorted(range(len(rows)), key=lambda i: (groups.index(rows[i]["group"]),
+                                                      rows[i]["label"] == OTHER_ROW, i))
+    renum = {old: new for new, old in enumerate(ranked)}
+    for n in nodes:
+        n["row"] = renum[n["row"]]
+    return [{"group": rows[i]["group"], "label": rows[i]["label"]} for i in ranked]
+
+
+def attack_path(nodes, edges) -> list:
+    """'확인' 만으로 목표까지 이어지는 선의 id 목록 — 수사 지도에서 굵게 그린다.
+
+    선 하나가 들어가려면 보내는 쪽이 '확인' 이고, 받는 쪽이 '확인' 이거나 목표여야 하며,
+    그 받는 쪽에서 다시 같은 조건의 선을 따라 목표에 닿아야 한다. 끊긴 길은 넣지 않는다.
+    """
+    by = {n["id"]: n for n in nodes}
+    ok = [e for e in edges if e["src"] in by and e["dst"] in by and e.get("how") != "broken"
+          and by[e["src"]]["status"] == "확인"
+          and (by[e["dst"]]["status"] == "확인" or by[e["dst"]]["kind"] == "goal")]
+    live = {n["id"] for n in nodes if n["kind"] == "goal"}
+    path, grew = set(), True
+    while grew:
+        grew = False
+        for e in ok:
+            if e["id"] not in path and e["dst"] in live:
+                path.add(e["id"])
+                live.add(e["src"])
+                grew = True
+    return sorted(path)
+
+
+def reach(nodes, edges) -> dict:
+    """목표마다 거기까지 이어지는 노드 전부 {목표 id: [id …]} — 목표 칩과 곁가지 접기가 쓴다."""
+    back = {}
+    for e in edges:
+        back.setdefault(e["dst"], []).append(e["src"])
+    out = {}
+    for g in (n for n in nodes if n["kind"] == "goal"):
+        got, todo = {g["id"]}, [g["id"]]
+        while todo:
+            for s in back.get(todo.pop(), []):
+                if s not in got:
+                    got.add(s)
+                    todo.append(s)
+        out[g["id"]] = sorted(got)
+    return out
+
+
+def adopt(db, cid, gid):
+    """그 목표로 가는 길의 **자동 근거** 선을 사람 채택으로 올린다(가설·끊긴 길은 그대로)."""
+    got = state(db, cid)
+    ids = set(got["reach"].get(gid, []))
+    if not ids:
+        raise LookupError
+    n = 0
+    for e in got["edges"]:
+        if e["how"] == "auto" and e["src"] in ids and e["dst"] in ids:
+            db.execute("UPDATE campaign_edges SET how = 'human' WHERE id = ?", [e["id"]])
+            n += 1
+    db.commit()
+    return n
 
 
 def _clean(kind, tactic, title, status):
@@ -104,7 +261,9 @@ def update_node(db, cid, nid, **kw):
     row = db.execute("SELECT * FROM campaign_nodes WHERE id = ? AND campaign_id = ?", [nid, cid]).fetchone()
     if not row:
         raise LookupError
-    vals = {k: kw[k] for k in ("tactic", "status", "note", "title") if kw.get(k) is not None}
+    vals = {k: kw[k] for k in ("tactic", "status", "note", "title", "color") if kw.get(k) is not None}
+    if vals.get("color") and not re.fullmatch(r"#[0-9a-fA-F]{6}", vals["color"]):
+        raise ValueError("색은 #RRGGBB 로 적습니다")
     _clean(row["kind"], vals.get("tactic", row["tactic"]), vals.get("title", row["title"]),
            vals.get("status", row["status"]))
     for k, v in vals.items():
@@ -169,21 +328,29 @@ def delete_node(db, cid, nid):
     db.commit()
 
 
-def add_edge(db, cid, src, dst, label=""):
+def add_edge(db, cid, src, dst, label="", how="human"):
     if src == dst:
         raise ValueError("같은 노드끼리는 잇지 않습니다")
+    if how not in EDGE_HOW:
+        raise ValueError("선 종류는 사람 채택·자동 근거·가설·끊긴 길 중 하나입니다")
     ids = {r["id"] for r in db.execute("SELECT id FROM campaign_nodes WHERE campaign_id = ? AND id IN (?, ?)",
                                          [cid, src, dst])}
     if ids != {src, dst}:
         raise LookupError
-    db.execute("INSERT INTO campaign_edges (campaign_id, src, dst, label) VALUES (?, ?, ?, ?) "
-               "ON CONFLICT (src, dst) DO UPDATE SET label = excluded.label",
-               [cid, src, dst, (label or "").strip()[:120]])
+    db.execute("INSERT INTO campaign_edges (campaign_id, src, dst, label, how) VALUES (?, ?, ?, ?, ?) "
+               "ON CONFLICT (src, dst) DO UPDATE SET label = excluded.label, how = excluded.how",
+               [cid, src, dst, (label or "").strip()[:120], how])
     db.commit()
 
 
-def update_edge(db, cid, eid, label):
-    db.execute("UPDATE campaign_edges SET label = ? WHERE id = ? AND campaign_id = ?", [(label or "").strip()[:120], eid, cid])
+def update_edge(db, cid, eid, label=None, how=None):
+    if how is not None and how not in EDGE_HOW:
+        raise ValueError("선 종류는 사람 채택·자동 근거·가설·끊긴 길 중 하나입니다")
+    if label is not None:
+        db.execute("UPDATE campaign_edges SET label = ? WHERE id = ? AND campaign_id = ?",
+                   [label.strip()[:120], eid, cid])
+    if how is not None:
+        db.execute("UPDATE campaign_edges SET how = ? WHERE id = ? AND campaign_id = ?", [how, eid, cid])
     db.commit()
 
 
