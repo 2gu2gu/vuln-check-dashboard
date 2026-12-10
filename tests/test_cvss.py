@@ -5,6 +5,17 @@ import pytest
 
 from dashboard import cvss
 from dashboard.db import get_db
+from modules import http_security_headers
+
+
+@pytest.fixture(autouse=True)
+def _offline_headers(monkeypatch, fake_fetch):
+    """보안 헤더 점검이 실제 대상에 요청하지 않게 한다 — 보안 헤더가 하나도 없는 가짜 첫 화면.
+
+    전에는 sesacedu.store 에 실제로 보냈는데, 그 서버가 2026-11-23 에 내려간 뒤로
+    결과가 안 생겨 이 파일의 시험 넷이 늘 실패했다.
+    """
+    monkeypatch.setattr(http_security_headers, "fetch", fake_fetch({"/": {}}))
 
 
 def add_target(client, url="https://sesacedu.store"):
