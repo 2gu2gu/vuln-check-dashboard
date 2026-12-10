@@ -779,6 +779,10 @@ html { scroll-behavior: smooth; }
 .mp-svg { display: block; font-family: var(--font); }
 .mp-colname { font-size: 12px; font-weight: 600; fill: var(--text); }
 .mp-colid { font-size: 9.5px; fill: var(--sub); font-family: var(--mono); }
+.mp-colid-a { cursor: pointer; }
+.mp-colid-a:hover .mp-colid { fill: var(--accent); text-decoration: underline; }
+.mp-pop-attack { margin: 2px 0 4px; }
+.mp-pop-attack a { color: var(--accent); }
 .mp-col { stroke: var(--line); stroke-dasharray: 2 4; }
 .mp-sep { stroke: var(--line); }
 .mp-rowline { stroke: var(--line); opacity: .45; }

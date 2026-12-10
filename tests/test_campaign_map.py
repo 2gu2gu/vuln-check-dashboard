@@ -133,3 +133,21 @@ def test_old_edges_get_their_kind_from_the_label_once(tmp_path):
         db_mod.init_db()
         got = [r["how"] for r in d.execute("SELECT how FROM campaign_edges ORDER BY id")]
         assert got == ["auto", "human"]          # 근거 셋이면 자동, 사람이 적은 라벨이면 사람
+
+
+def test_finding_nodes_carry_their_attack_technique(app, client):
+    # 카드가 attack.mitre.org 기법 쪽으로 잇도록 결과 노드에 매핑된 기법을 함께 넘긴다
+    with app.app_context():
+        d = get_db()
+        tid = d.execute("INSERT INTO targets (name, url, created_at) VALUES ('t', 'https://sesacedu.store', '')").lastrowid
+        run = d.execute("INSERT INTO runs (target_id, module_id, status, started_at) VALUES (?, 'm', 'done', 'now')",
+                        [tid]).lastrowid
+        fid = d.execute("INSERT INTO findings (run_id, target_id, module_id, title, severity, location, evidence, "
+                        "technique, created_at) VALUES (?, ?, 'm', 'x', 'low', 'https://sesacedu.store/x', '', "
+                        "'T1059.001', 'now')", [run, tid]).lastrowid
+        d.commit()
+        cid = campaign.create(d, tid, "c")
+        f = campaign.add_node(d, cid, "finding", "TA0002", "x", ref=str(fid))
+        g = campaign.add_node(d, cid, "goal", "TA0040", "목표", ref="g")
+        got = {n["id"]: n["technique"] for n in campaign.state(d, cid)["nodes"]}
+        assert got == {f: "T1059.001", g: ""}

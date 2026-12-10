@@ -130,6 +130,24 @@
     if (parent) parent.appendChild(e);
     return e;
   }
+  // ATT&CK 링크 — 전술은 TA 번호, 기법은 T 번호(하위 기법은 T1059/001 꼴)
+  function tacticUrl(ta) { return "https://attack.mitre.org/tactics/" + ta + "/"; }
+  function techniqueUrl(t) { return "https://attack.mitre.org/techniques/" + t.replace(".", "/") + "/"; }
+  // 카드의 ATT&CK 줄. 미리보기에서는 글자로만 보이고, 고정 카드에서 누를 수 있다
+  function attackLinks(n, tac) {
+    if (!tac && !n.technique) return;
+    var row = h("div", "small mp-pop-attack");
+    row.appendChild(h("span", "sub", "ATT&CK "));
+    function link(text, href) {
+      var a = h("a", "mono", text);
+      a.href = href; a.target = "_blank"; a.rel = "noopener";
+      row.appendChild(a);
+    }
+    if (tac) link(tac[0], tacticUrl(tac[0]));
+    if (tac && n.technique) row.appendChild(h("span", "sub", " · "));
+    if (n.technique) link(n.technique, techniqueUrl(n.technique));
+    pop.appendChild(row);
+  }
   function h(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -266,7 +284,11 @@
       s("line", { x1: x, y1: HEAD - 4, x2: x, y2: G.h - 6, "class": "mp-col" }, grid);
       var tx = s("text", { x: x + 8, y: 15, "class": "mp-colname" }, grid);
       tx.textContent = t[2];
-      var id = s("text", { x: x + 8, y: 27, "class": "mp-colid" }, grid);
+      // 전술 ID 는 ATT&CK 전술 쪽으로 가는 링크다(새 탭)
+      var a = s("a", { href: tacticUrl(t[0]), target: "_blank", rel: "noopener", "class": "mp-colid-a" }, grid);
+      var tl = s("title", {}, a);
+      tl.textContent = "ATT&CK 에서 " + t[0] + " 보기";
+      var id = s("text", { x: x + 8, y: 27, "class": "mp-colid" }, a);
       id.textContent = t[0];
     });
     // 묶음(자산) 이름과 줄 이름 — 왼쪽 칸
@@ -422,7 +444,7 @@
     head.appendChild(h("span", "cp-k", n.kind_label));
     if (n.status) { var st = h("span", "cp-st", n.status); st.dataset.st = n.status; head.appendChild(st); }
     var tac = TACTICS.filter(function (t) { return t[0] === n.tactic; })[0];
-    if (tac) head.appendChild(h("span", "sub small", tac[2] + " · " + tac[0]));
+    if (tac) head.appendChild(h("span", "sub small", tac[2]));
     if (pin) {
       var x = h("button", "cp-x", "×");
       x.type = "button"; x.title = "닫기";
@@ -434,6 +456,7 @@
     if (n.kind === "goal") t.style.color = goalColor(n);
     pop.appendChild(t);
     if (n.sub) pop.appendChild(h("div", "sub small mono mp-pop-sub", n.sub));
+    attackLinks(n, tac);
     if (!pin) {
       if (n.note) pop.appendChild(h("div", "small mp-pop-note", n.note));
       var ins = state.edges.filter(function (e) { return e.dst === id; }).length;
