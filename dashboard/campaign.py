@@ -69,8 +69,15 @@ def state(db, cid):
         return None
     nodes = [dict(r) for r in db.execute("SELECT * FROM campaign_nodes WHERE campaign_id = ? ORDER BY id", [cid])]
     edges = [dict(r) for r in db.execute("SELECT * FROM campaign_edges WHERE campaign_id = ? ORDER BY id", [cid])]
+    # 결과 노드는 그 결과가 매핑된 ATT&CK 기법을 함께 넘긴다 — 카드에서 attack.mitre.org 로 잇는다
+    fids = [n["ref"] for n in nodes if n["kind"] == "finding" and str(n["ref"]).isdigit()]
+    tech = {}
+    if fids:
+        q = "SELECT id, technique FROM findings WHERE id IN (%s)" % ",".join("?" * len(fids))
+        tech = {str(r["id"]): r["technique"] or "" for r in db.execute(q, fids)}
     for n in nodes:
         n["kind_label"] = KINDS.get(n["kind"], n["kind"])
+        n["technique"] = tech.get(str(n["ref"]), "") if n["kind"] == "finding" else ""
     for e in edges:
         e["how"] = e.get("how") or "human"
     # 자리를 아직 안 정한 카드(-1)는 여기서 띠 안에 놓아 준다 — 화면이 빈 자리를 몰라도 되게
