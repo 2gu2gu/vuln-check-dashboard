@@ -666,14 +666,20 @@
       }
     });
   });
-  if (foldBtn) {
+  // 접힌 동안에는 버튼이 '펼치기' 가 된다 — 누르면 무엇이 되는지를 글자로 보여 준다
+  function foldLabel() {
     foldBtn.setAttribute("aria-pressed", side ? "true" : "false");
     foldBtn.classList.toggle("on", side);
+    foldBtn.textContent = side ? "곁가지 펼치기" : "곁가지 접기";
+    foldBtn.title = side ? "숨긴 곁가지 점을 다시 보여 줍니다"
+                         : "어느 목표로도 이어지지 않는 점을 숨깁니다";
+  }
+  if (foldBtn) {
+    foldLabel();
     foldBtn.addEventListener("click", function () {
       side = !side;
       try { localStorage.setItem("mpSide", side ? "1" : "0"); } catch (e) {}
-      foldBtn.setAttribute("aria-pressed", side ? "true" : "false");
-      foldBtn.classList.toggle("on", side);
+      foldLabel();
       render();
     });
   }
