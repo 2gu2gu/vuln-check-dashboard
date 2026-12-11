@@ -118,6 +118,22 @@ def test_xss_escaped_is_potential(monkeypatch):
     assert c.verdict == "potential" and "필터가 있음" in c.evidence
 
 
+def test_xss_value_echoed_still_encoded_is_safe_not_potential(monkeypatch):
+    """경로 변수를 풀지 않고 응답에 담는 화면(Next.js 라우터 묶음) — 스크립트 블록 안이어도 깨뜨릴 수 없다.
+
+    11-20 관리자 웹 `/users/{userId}` 등 4곳을 브라우저로 확인한 결과를 모듈에 넣은 것이다.
+    """
+    p = Point(method="GET", url="https://sesacedu.store/users/{userId}", param="userId", place="path",
+              sample="1", fields={})
+    _server(monkeypatch, lambda url: (200, '<script>self.__next_f.push([1,"{\\"params\\":{\\"userId\\":\\"'
+                                           + url.rsplit("/", 1)[-1] + '\\"}}"])</script>'))
+    c = xss_probe.run(T, [p], {})[0]
+    assert c.verdict == "safe"
+    assert "퍼센트 인코딩된 채로만 돌아옴" in c.evidence
+    assert "스크립트 블록" in c.evidence  # 받는 구간은 스크립트 블록이라고 적되, 실행되지 않는다고 결론낸다
+    assert "필터가 있음" not in c.evidence
+
+
 def test_point_modules_are_registered_by_vuln(app):
     from dashboard import routes
     with app.test_request_context():
@@ -328,6 +344,32 @@ def test_info_leak_version_header_is_potential(monkeypatch):
     assert c.verdict == "potential" and "Server" in c.title
 
 
+def test_info_leak_finds_a_secret_shaped_value_in_the_body(monkeypatch):
+    """팀원 도구(piroim/site-scanner)의 생각을 가져온 것 — 응답 본문에 비밀값이 그대로 박혀 나오는가."""
+    from modules import info_leak_probe
+    body = '<script>window.cfg={apiKey:"AbCdEf0123456789AbCdEf01"};</script>'
+    _hserver(monkeypatch, lambda url, method, h: (200, [], body))
+    c = info_leak_probe.run(T, [_ep()], {})[0]
+    assert c.verdict == "vuln" and "API 키" in c.title and "② 기본" in c.evidence
+
+
+def test_info_leak_does_not_cry_wolf_on_a_bare_secret_name(monkeypatch):
+    """이름만 맞은 것으로는 적지 않는다 — 값의 모양까지 맞아야 한다."""
+    from modules import info_leak_probe
+    _hserver(monkeypatch, lambda url, method, h: (200, [], '<label>password</label><input name="apiKey">'))
+    c = info_leak_probe.run(T, [_ep()], {})[0]
+    assert "노출" not in (c.title or "") or "API 키" not in c.title
+
+
+def test_info_leak_flags_a_missing_path_that_answers_with_the_whole_screen(monkeypatch):
+    """노션 '정보노출' 의 'Next.js 관리자 404가 전체 RSC 페이로드로 응답' 과 같은 모양."""
+    from modules import info_leak_probe
+    big = '<script>self.__next_f.push([1,"' + "x" * 3000 + '"])</script>'
+    _hserver(monkeypatch, lambda url, method, h: (200, [], big) if "/zz" in url else (200, [], "ok"))
+    c = info_leak_probe.run(T, [_ep()], {})[0]
+    assert c.verdict == "potential" and "없는 경로가 화면 데이터를 통째로 응답" in c.title
+
+
 def test_header_probe_flags_cors_reflecting_any_origin(monkeypatch):
     from modules import header_probe
     full = [("Strict-Transport-Security", "max-age=1"), ("X-Content-Type-Options", "nosniff"),
@@ -364,7 +406,7 @@ def test_endpoint_module_runs_once_per_address_and_stores_on_it(app, client, mon
                                 "WHERE pc.module_id = 'info_leak_probe'").fetchall()
     assert [(r["param"], r["verdict"]) for r in rows] == [("", "potential")]    # 주소 하나에 한 번
     html = client.get(f"/modules/info_leak_probe/panel?target={tid}&partial=1").get_data(as_text=True)
-    assert "모은 주소" in html and "/backend/lectures" in html
+    assert "고를 주소" in html and "/backend/lectures" in html
 
 
 # ── 심화 모듈은 고른 지점에(11-20) ──────────────────────────────────
@@ -425,18 +467,16 @@ def _write_point(param="content"):
                  sample="hi", fields={param: "hi"})
 
 
-def test_stored_xss_needs_write_ack():
-    try:
-        stored_xss_probe.run(T, [_write_point()], {"write_ack": ""})
-    except ValueError as e:
-        assert "WRITE" in str(e)
-    else:
-        raise AssertionError("쓰기 허용 없이 돌면 안 된다")
+def test_stored_xss_runs_without_a_write_confirm_box():
+    """확인 칸은 뺐다(11-20 사용자 지시) — 글이 남는다는 경고는 설명에 그대로 있다."""
+    assert "남습니다" in stored_xss_probe.META["description"]
+    assert "직접 지우세요" in stored_xss_probe.META["description"]
+    assert not any(p["name"] == "write_ack" for p in stored_xss_probe.META["params"])
 
 
 def test_stored_xss_stops_when_nothing_is_stored(monkeypatch):
     sent = _server(monkeypatch, lambda url: (200, "아무것도 남지 않음"))
-    c = stored_xss_probe.run(T, [_write_point()], {"write_ack": "WRITE"})[0]
+    c = stored_xss_probe.run(T, [_write_point()], {})[0]
     assert c.verdict == "safe" and "후보 제외" in c.evidence
     assert len(sent) == 2                                   # 쓰기 한 번 + 다시 읽기 한 번
 
@@ -458,7 +498,7 @@ def test_stored_xss_found_when_payload_survives_the_read(monkeypatch):
         status, body = handler(url)
         return Response(url=url, status=status, body=body)
     monkeypatch.setattr(core, "fetch", fetch)
-    c = stored_xss_probe.run(T, [_write_point()], {"write_ack": "WRITE"})[0]
+    c = stored_xss_probe.run(T, [_write_point()], {})[0]
     assert c.verdict == "vuln" and "저장형 XSS 후보" in c.title
     assert "② 기본" in c.evidence and "③ 심화" not in c.evidence
 
@@ -506,3 +546,105 @@ def test_old_point_modules_are_tidied(app, client):
     page = client.get(f"/modules?target={tid}").get_data(as_text=True)
     assert 'data-mod="reflection_check"' not in page            # XSS 점검 ① 이 같은 일을 한다
     assert "사전으로 입력값 넣어 보기 (심화)" in page and "새싹에듀 XSS 조합 넣어 보기 (심화)" in page
+
+
+# ── 파라미터가 없는 대상도 주소 단위로 점검(11-20, 관리자 웹 지적) ──────────
+
+def test_targets_page_lets_you_pick_addresses_for_endpoint_modules(app, client, monkeypatch):
+    """관리자 웹처럼 파라미터가 하나도 안 모인 대상에서도 보안 헤더·정보 노출은 돌아야 한다."""
+    from tests.test_app import add_target, target_id
+    add_target(client, "https://sesacedu.store", name="관리자 웹")
+    tid = target_id(app, "https://sesacedu.store")
+    client.post("/modules/surface_import/run", data={"target_id": tid,
+                "urls": "https://sesacedu.store/dashboard\nhttps://sesacedu.store/users"},
+                follow_redirects=True)
+    page = client.get(f"/targets?target={tid}").get_data(as_text=True)
+    bar = page.split('class="panel probe-bar"', 1)[-1].split("</div>", 1)[0]
+    assert "hidden" not in bar.split(">", 1)[0]                 # 파라미터가 없어도 점검 막대는 뜬다
+    assert 'data-unit="endpoint"' in page                       # 주소 줄에 고르는 칸이 있다
+    with app.app_context():
+        from dashboard.db import get_db
+        ids = [r["id"] for r in get_db().execute("SELECT id FROM points WHERE target_id = ?", [tid])]
+    _hserver(monkeypatch, lambda url, method, h: (200, [("Content-Type", "text/html")], "<html>"))
+    r = client.post("/surface/probe", headers=FETCH, data={"target_id": tid, "module_id": "header_probe",
+                                                           "point": ids, "confirm": "yes"})
+    assert r.json["ok"]
+    with app.app_context():
+        from dashboard.db import get_db
+        got = get_db().execute("SELECT COUNT(*) FROM point_checks WHERE module_id = 'header_probe'").fetchone()[0]
+    assert got == 2                                             # 주소 두 개에 판정이 하나씩
+
+
+def test_popup_says_why_there_is_nothing_to_pick(app, client):
+    """모은 주소는 있는데 파라미터가 없을 때(React·Next.js 화면) 빈 표 대신 이유를 적는다."""
+    from tests.test_app import add_target, target_id
+    add_target(client, "https://sesacedu.store", name="관리자 웹")
+    tid = target_id(app, "https://sesacedu.store")
+    client.post("/modules/surface_import/run", data={"target_id": tid, "urls": "https://sesacedu.store/dashboard"},
+                follow_redirects=True)
+    html = client.get(f"/modules/xss_probe/panel?target={tid}&partial=1").get_data(as_text=True)
+    assert "이 모듈이 고를 지점이 없습니다" in html and "HAR" in html
+    assert "고를 지점 0개" in html
+    head = client.get(f"/modules/header_probe/panel?target={tid}&partial=1").get_data(as_text=True)
+    assert "고를 주소 1개" in head and "/dashboard" in head       # 주소 단위 모듈은 그대로 고를 수 있다
+
+
+def test_targets_page_shows_the_address_verdict_on_its_row(app, client, monkeypatch):
+    """주소 단위 점검 결과는 파라미터 줄이 아니라 그 주소 줄에 붙어 보인다(11-20)."""
+    from tests.test_app import add_target, target_id
+    add_target(client, "https://sesacedu.store", name="관리자 웹")
+    tid = target_id(app, "https://sesacedu.store")
+    client.post("/modules/surface_import/run", data={"target_id": tid, "urls": "https://sesacedu.store/dashboard"},
+                follow_redirects=True)
+    with app.app_context():
+        from dashboard.db import get_db
+        ids = [r["id"] for r in get_db().execute("SELECT id FROM points WHERE target_id = ?", [tid])]
+    _hserver(monkeypatch, lambda url, method, h: (200, [("Content-Type", "text/html")], "<html>"))
+    client.post("/surface/probe", headers=FETCH, data={"target_id": tid, "module_id": "header_probe",
+                                                       "point": ids, "confirm": "yes"})
+    page = client.get(f"/targets?target={tid}").get_data(as_text=True)
+    row = page.split("/dashboard", 1)[-1].split("</tr>", 1)[0]
+    assert "보안 헤더 점검" in row and "vchip" in row
+
+
+def test_hidden_paths_params_can_still_be_picked(app, client):
+    """없는 경로로 판정된 주소 안의 파라미터(경로 틀 /users/{userId})도 고를 수 있어야 한다(11-20 지적)."""
+    from tests.test_app import add_target, target_id
+    add_target(client, "https://sesacedu.store", name="관리자 웹")
+    tid = target_id(app, "https://sesacedu.store")
+    client.post("/modules/surface_import/run", data={"target_id": tid,
+                "urls": "https://sesacedu.store/users?userId=1\nhttps://sesacedu.store/dashboard"},
+                follow_redirects=True)
+    with app.app_context():
+        from dashboard.db import get_db
+        db = get_db()
+        pid = db.execute("SELECT id FROM points WHERE param = 'userId'").fetchone()["id"]
+        # 표면 수집이 '없는 경로' 로 판정한 모습 — 주소 줄(파라미터 없는 행)에 상태가 붙는다
+        db.execute("UPDATE points SET state = 'not_found', status = 404 WHERE param = '' AND url LIKE '%/users'", [])
+        db.execute("UPDATE points SET state = 'exists', status = 200 WHERE param = '' AND url LIKE '%/dashboard'", [])
+        db.commit()
+    page = client.get(f"/targets?target={tid}").get_data(as_text=True)
+    # 고를 파라미터가 전부 '없는 경로' 안에 있으면 처음부터 펴서 보여 준다(11-20 사용자 지적)
+    assert "펴서 보여 주고 있습니다" in page
+    assert f'name="point" value="{pid}"' in page or f'value="{pid}"' in page
+    panel = client.get(f"/modules/xss_probe/panel?target={tid}&partial=1").get_data(as_text=True)
+    assert f'value="{pid}"' in panel                                        # 팝업에서는 그냥 고를 수 있다
+
+
+def test_surface_opens_hidden_rows_when_every_pickable_param_is_hidden(app, client):
+    """관리자 웹처럼 고를 파라미터가 전부 '없는 경로' 안에 있으면 처음부터 펴서 보여 준다.
+
+    11-20 사용자 지적: 안내만 띄우고 '보이기' 를 한 번 더 누르게 하면 전체 선택이 0개가 된다.
+    """
+    tid = _seed_points(app, client)
+    with app.app_context():
+        from dashboard.db import get_db
+        db = get_db()
+        urls = [r[0] for r in db.execute(
+            "SELECT DISTINCT url FROM points WHERE target_id = ? AND param != ''", [tid])]
+        for u in urls:                     # 파라미터가 있는 주소를 통째로 '없는 경로' 로 만든다
+            db.execute("UPDATE points SET state = 'not_found' WHERE target_id = ? AND url = ?", [tid, u])
+        db.commit()
+    html = client.get(f"/targets?target={tid}").get_data(as_text=True)
+    assert "펴서 보여 주고 있습니다" in html
+    assert 'name="point"' in html          # 숨긴 채였다면 고를 칸이 하나도 없다

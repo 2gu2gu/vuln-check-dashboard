@@ -8,6 +8,18 @@
     try { localStorage.setItem("theme", root.dataset.theme); } catch (e) {}
   });
 
+  // ── 고르면 바로 가는 칸(data-autosubmit) ──────────────────
+  // 머리의 **대상 고르기**가 여기 걸린다. 선택만 바뀌고 쪽은 그대로여서, 고른 대상과 화면에
+  // 보이는 대상이 어긋났다(11-21 사용자 지적: 관리자 웹으로 바꿨는데 지점 목록이 사용자 웹).
+  // 요청 기록 탭의 거르개도 같은 이유로 안 먹었다. 결과 탭 거르개만 예외 — 거기는 쪽을 새로
+  // 열지 않고 그 자리에서 줄만 숨긴다(아래 '고르면 바로 적용되는 필터').
+  document.addEventListener("change", function (e) {
+    var el = e.target;
+    if (!el || !el.matches || !el.matches("[data-autosubmit]") || !el.form) return;
+    if (el.form.classList.contains("filters") && document.getElementById("findings")) return;
+    el.form.submit();
+  });
+
   // ── 왼쪽 메뉴 드로어 ─────────────────────────────────────
   // 연 상태를 기억한다 — 화면을 옮길 때마다 다시 열게 하면 성가시다.
   // 좁은 화면에서만 본문을 덮으므로, Esc·뒤 누르기로 닫는 것도 그때만 한다.
@@ -638,10 +650,64 @@
     window.pollJobs = poll;   // 실행을 보낸 직후 바로 한 번 묻게
   })();
 
-  // 고르면 바로 적용되는 필터
-  document.querySelectorAll("[data-autosubmit]").forEach(function (el) {
-    el.addEventListener("change", function () { el.form.submit(); });
-  });
+  // 고르면 바로 적용되는 필터.
+  // 전에는 폼을 제출해 쪽을 새로 열었는데, 그러면 보던 자리를 잃고 맨 위로 튄다(11-21 사용자 지적).
+  // 결과 줄은 이미 다 화면에 있으니 서버에 다시 다녀올 일이 없다 — 그 자리에서 줄만 숨긴다.
+  // 주소는 history.replaceState 로 맞춰 둔다(새로 고침·공유했을 때 같은 화면이 나오게).
+  (function () {
+    var table = document.getElementById("findings");
+    var form = document.querySelector("form.filters");
+    if (!table || !form) return;
+    var pick = function (n) { var el = form.querySelector("[name=" + n + "]"); return el ? el.value : ""; };
+    var search = document.getElementById("q");
+
+    function apply(push) {
+      var sev = pick("severity"), mod = pick("module_id"), st = pick("status");
+      var term = (search && search.value.trim().toLowerCase()) || "";
+      var shown = 0;
+      table.querySelectorAll("tbody tr").forEach(function (tr) {
+        var out = (sev && tr.dataset.sev !== sev) || (mod && tr.dataset.mod !== mod) ||
+                  (st && tr.dataset.status !== st) ||
+                  (term && tr.textContent.toLowerCase().indexOf(term) === -1);
+        tr.hidden = !!out;
+        if (!out) shown++;
+      });
+      var head = document.querySelector(".list-head");
+      if (head) {
+        var tag = head.querySelector(".shown-count");
+        if (!tag) { tag = document.createElement("span"); tag.className = "sub small shown-count"; head.appendChild(tag); }
+        tag.textContent = (sev || mod || st || term) ? "  — " + shown + "건 보임" : "";
+      }
+      if (push) {
+        var q = new URLSearchParams(location.search);
+        [["severity", sev], ["module_id", mod], ["status", st]].forEach(function (kv) {
+          if (kv[1]) q.set(kv[0], kv[1]); else q.delete(kv[0]);
+        });
+        history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q : ""));
+      }
+    }
+
+    form.querySelectorAll("[data-autosubmit]").forEach(function (el) {
+      el.addEventListener("change", function () { apply(true); });
+    });
+    if (search) search.addEventListener("input", function () { apply(false); });
+
+    // 위 요약 표·막대를 눌러도 쪽을 새로 열지 않는다 — 같은 대상일 때만
+    document.querySelectorAll("[data-filter-sev]").forEach(function (a) {
+      a.addEventListener("click", function (e) {
+        var mine = form.querySelector("[name=target]");
+        if (!mine || a.dataset.filterTarget !== mine.value) return;   // 다른 대상이면 그냥 이동
+        e.preventDefault();
+        var sel = form.querySelector("[name=severity]");
+        if (sel) sel.value = (sel.value === a.dataset.filterSev) ? "" : a.dataset.filterSev;  // 같은 걸 또 누르면 해제
+        apply(true);
+      });
+    });
+
+    var hasFilter = form.querySelector("[name=severity]").value || form.querySelector("[name=module_id]").value
+                    || form.querySelector("[name=status]").value;
+    if (hasFilter) apply(false);     // 주소로 들어왔을 때도 표시를 맞춘다
+  })();
 
   document.querySelectorAll("form[data-confirm]").forEach(function (f) {
     f.addEventListener("submit", function (e) {
@@ -705,14 +771,38 @@
       });
     });
     document.getElementById("pick-all").addEventListener("change", function (e) {
-      boxes.forEach(function (b) { b.checked = e.target.checked; });
+      boxes.forEach(function (b) { if (!b.hidden) b.checked = e.target.checked; });
       count();
     });
     boxes.forEach(function (b) { b.addEventListener("change", count); });
     var sel = document.getElementById("probe-module");
-    if (sel) sel.addEventListener("change", function () {
-      probeForm.querySelectorAll(".probe-params").forEach(function (d) { d.hidden = d.dataset.for !== sel.value; });
-    });
+    var hint = document.getElementById("pick-hint");
+    // 고른 모듈이 받는 단위에 맞춰 고를 자리를 바꾼다 — 주소 단위(보안 헤더·정보 노출)는 주소 줄,
+    // 파라미터 단위는 파라미터 줄. 안 쓰는 쪽은 숨기고 선택도 지운다(0개 선택으로 멈추지 않게).
+    var unitSwitch = function () {
+      var opt = sel.options[sel.selectedIndex];
+      var unit = (opt && opt.dataset.unit) || "param";
+      var usable = 0;
+      boxes.forEach(function (b) {
+        b.hidden = b.dataset.unit !== unit;
+        if (b.hidden) { b.checked = false; } else { usable++; }
+      });
+      if (hint) {
+        hint.hidden = usable > 0 && unit === "param";
+        hint.textContent = usable === 0
+          ? (unit === "param" ? "고를 파라미터가 없습니다 — 표면 수집으로 더 모으거나 HAR 을 붙여 넣으세요"
+                              : "고를 주소가 없습니다 — 표면 수집을 먼저 돌리세요")
+          : "이 모듈은 주소마다 봅니다 — 주소 줄(굵은 경로)에서 고르세요";
+      }
+      count();
+    };
+    if (sel) {
+      sel.addEventListener("change", function () {
+        probeForm.querySelectorAll(".probe-params").forEach(function (d) { d.hidden = d.dataset.for !== sel.value; });
+        unitSwitch();
+      });
+      unitSwitch();
+    }
   }
 
   // 결과 표 → 오른쪽 상세 패널
@@ -803,14 +893,7 @@
     table.querySelectorAll("tr.sel").forEach(function (r) { r.classList.remove("sel"); });
   });
 
-  // 표 안 검색(항목·위치·모듈)
-  var q = $("q");
-  if (q) q.addEventListener("input", function () {
-    var term = q.value.trim().toLowerCase();
-    table.querySelectorAll("tbody tr").forEach(function (tr) {
-      tr.hidden = term && tr.textContent.toLowerCase().indexOf(term) === -1;
-    });
-  });
+  // 표 안 검색은 위의 거르기(apply)로 합쳤다 — 심각도·모듈·상태와 같이 걸려야 한다
 })();
 
 
@@ -1009,4 +1092,34 @@
     var c = document.querySelector('.mod[data-mod="' + want + '"] .mod-open');
     if (c && c.dataset.panel) window.openModulePanel(c.dataset.panel);
   }
+})();
+
+// ── MCP 탭: 붙었는지 스스로 켜지는 불 ─────────────────────
+// 줄을 복사해 터미널에 넣는 사람은 이 화면을 보고 있다. 새로 고치라고 하지 않고
+// 몇 초마다 물어봐서 붙는 순간 불이 켜지게 한다(11-21 사용자 지적: 붙었는지 안 보인다).
+(function () {
+  var box = document.getElementById("mcp-live");
+  if (!box) return;
+  var head = document.getElementById("mcp-head");
+  var sub = document.getElementById("mcp-sub");
+  var calls = document.getElementById("mcp-calls");
+  var SAY = { live: "붙어 있습니다", idle: "조용합니다", waiting: "아직 아무도 안 붙었습니다" };
+
+  function draw(d) {
+    var was = box.dataset.state;
+    box.dataset.state = d.state;
+    head.textContent = SAY[d.state] || "";
+    calls.textContent = d.calls;
+    if (d.state === "waiting") {
+      sub.innerHTML = "아래 줄을 터미널에 넣으면 <b>여기 불이 켜집니다</b>";
+    } else {
+      sub.textContent = d.client + " · 마지막 " + d.when + (d.last_tool ? " " + d.last_tool : "");
+    }
+    // 처음 붙는 순간에만 화면을 한 번 새로 그린다 — 기록 표에도 그 줄이 보이게
+    if (was === "waiting" && d.state === "live") setTimeout(function () { location.reload(); }, 1200);
+  }
+
+  setInterval(function () {
+    fetch("/connect/state").then(function (r) { return r.json(); }).then(draw).catch(function () {});
+  }, 3000);
 })();

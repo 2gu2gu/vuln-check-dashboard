@@ -10,7 +10,7 @@ sesacedu.store 는 React SPA + JSON API 라 서버측 '반사형' 표면이 없�
 
 테스트 입력값 = 고전/탈출 payload 24개(<script>·<img>·속성/스크립트/textarea 탈출 등)
              + 자동 발화 조합 100개. 결과에 '넣은 입력값' 을 모두 남긴다.
-쓰기/삭제를 보낸다 — 삭제 가능한 테스트 환경에서만, write_ack 에 WRITE 를 넣어야 돈다.
+쓰기/삭제를 보낸다 — 글을 등록하고 바로 지운다. 지우기가 실패하면 글이 남으니 뒤에 확인한다.
 """
 import json
 
@@ -162,6 +162,7 @@ META = {
     "name": "새싹에듀 커뮤니티 저장형 XSS (등록→확인→자동삭제)",
     "category": "입력 검증",
     "kisa": ["XS"],  # 주요정보통신기반시설 웹 항목(dashboard/standards.py)
+    "cvss": "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:C/C:H/I:L/A:N",  # 제안값(저장형) — 사람이 고쳐 쓴다
     "vuln": "XSS",
     "kind": "active",
     "stage": "check",
@@ -176,8 +177,6 @@ META = {
         "저장됐는지 확인한 뒤, 만든 글을 바로 삭제합니다. 로그인(Bearer 토큰) 필요."
     ),
     "params": [
-        {"name": "write_ack", "need": "required", "label": "쓰기 허용 확인", "default": "",
-         "help": "글을 등록·삭제합니다. 삭제 가능한 테스트 환경에서만, 확인 칸에 WRITE 를 입력하세요."},
         {"name": "count", "need": "optional", "type": "int", "default": str(len(CLASSIC_VECTORS)),
          "label": "시험할 조합 수",
          "help": f"조합마다 글 1개를 만들고 확인 후 바로 지웁니다(한 번에 글 1개만 존재). "
@@ -240,8 +239,7 @@ SEVERITY = {"vuln": "high", "potential": "medium"}
 
 
 def run(target, params):
-    if (params.get("write_ack") or "").strip() != "WRITE":
-        raise ValueError("쓰기 허용 확인 칸에 WRITE 를 입력해야 실행됩니다(글을 등록·삭제합니다).")
+    # 글을 등록하고 바로 지운다 — 지우기가 실패하면 글이 남는다(확인 칸은 11-21 사용자 지시로 뺐다)
     count = _clamp(params.get("count"), 1, len(PAYLOADS), len(CLASSIC_VECTORS))
     start = _clamp(params.get("start_vector"), 1, len(PAYLOADS), 1)
     category = (params.get("category") or "STUDY").strip() or "STUDY"
@@ -251,6 +249,7 @@ def run(target, params):
     delete_fail = []
     tried = []          # (번호, 태그, 문맥, payload, 판정) — 결과에 '무엇을 넣었는지' 남긴다
     tested = hits = 0
+    landed = {}         # 판정별로 통한 조합 — 한 자리당 결과 하나로 묶는다(11-21, #128)
     for i in range(start - 1, min(start - 1 + count, len(PAYLOADS))):
         tag, event, template = PAYLOADS[i]
         marker = probe.marker()
@@ -286,21 +285,28 @@ def run(target, params):
         tried.append((i + 1, tag, event, payload, verdict))
         if verdict in SEVERITY:
             hits += 1
-            findings.append(Finding(
-                title="커뮤니티 게시글 저장형 XSS" if verdict == "vuln"
-                      else "커뮤니티 게시글 저장형 XSS 의심",
-                severity=SEVERITY[verdict],
-                location=f"{base}{CREATE} (content, 조합 {i + 1}: {tag}/{event})",
-                evidence="\n".join([
-                    f"조합 {i + 1}: {tag} / {event}",
-                    f"넣은 content: {payload}",
-                    f"등록 postId {pid} → 조회 응답 판정: {detail}",
-                    deleted_note,
-                    "HTTP 응답 기준입니다. 실제 실행은 브라우저로 해당 글을 열어 확인하세요.",
-                ]),
-                recommendation="저장/출력 시 사용자 입력을 이스케이프하거나, HTML 을 허용해야 한다면 "
-                               "허용 태그 화이트리스트(sanitizer)를 적용하세요.",
-                response=read))
+            # 조합마다 결과를 만들지 않는다 — **한 곳의 한 문제**다. 통한 조합은 모아 두었다가
+            # 아래에서 한 건으로 적는다(11-21: 여기서 /backend/forum/posts 가 24줄이 됐다)
+            landed.setdefault(verdict, []).append(
+                (i + 1, tag, event, payload, pid, detail, deleted_note, read))
+
+    # 통한 조합을 묶어 자리마다 한 건으로 적는다
+    for verdict, got in landed.items():
+        head = "커뮤니티 게시글 저장형 XSS" + ("" if verdict == "vuln" else " 의심")
+        lines = [f"{len(got)}개 조합이 저장돼 그대로 돌아왔습니다. 자리는 하나입니다 — content.", ""]
+        for n, tag, event, payload, pid, detail, note, _r in got:
+            lines += [f"조합 {n}: {tag} / {event}",
+                      f"  넣은 content: {payload}",
+                      f"  등록 postId {pid} → 조회 응답 판정: {detail}",
+                      f"  {note}"]
+        lines += ["", "HTTP 응답 기준입니다. 실제 실행은 브라우저로 해당 글을 열어 확인하세요."]
+        findings.append(Finding(
+            title=head, severity=SEVERITY[verdict],
+            location=f"{base}{CREATE} (content)",
+            evidence="\n".join(lines),
+            recommendation="저장/출력 시 사용자 입력을 이스케이프하거나, HTML 을 허용해야 한다면 "
+                           "허용 태그 화이트리스트(sanitizer)를 적용하세요.",
+            response=got[-1][7]))
 
     if delete_fail:
         findings.append(Finding(

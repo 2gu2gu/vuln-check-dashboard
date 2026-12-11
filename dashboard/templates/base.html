@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="ko">
 <head>
   <meta charset="utf-8">
@@ -9,7 +9,7 @@
   <title>{% block title %}결과{% endblock %} · 딸깍이</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable.min.css">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap">
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=ASSET) }}">
   {# 메뉴가 열렸는지 닫혔는지를 그리기 전에 정한다 — 늦게 정하면 한 번 번쩍인다.
      좁은 화면은 저장된 값과 상관없이 닫고 시작한다(열린 채로 본문을 덮으면 못 읽는다). #}
   <script>(function(){var r=document.documentElement;r.dataset.side="open";
@@ -25,6 +25,7 @@
   ("dash.tools", "탐색", "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 0 0 0-13zM15.5 15.5L20 20"),
   ("dash.history", "요청 기록", "M4 7h12l-3-3M20 17H8l3 3"),
   ("dash.scenario", "수사보드", "M5 5h4v4H5zM15 15h4v4h-4zM9 7h4a2 2 0 0 1 2 2v6"),
+  ("dash.connect", "MCP", "M9 15l6-6M8 7l1-1a4 4 0 0 1 6 6l-1 1M16 17l-1 1a4 4 0 0 1-6-6l1-1"),
 ] %}
 <div class="shell">
   <aside class="side" id="side-nav" aria-label="화면 이동">
@@ -61,7 +62,9 @@
       {% if targets is defined and targets %}
       <form method="get" class="target-pick">
         <label for="target">대상</label>
-        <select id="target" name="target" data-autosubmit>
+        {# autocomplete=off — 뒤로 가기·새로 고침 때 브라우저가 '마지막에 고른 값' 을 되살려
+           놓으면, 화면은 옛 대상인데 칸만 새 대상으로 보인다(11-21 사용자 지적) #}
+        <select id="target" name="target" data-autosubmit autocomplete="off">
           {# 연습용은 따로 뒤 묶음으로 — 점검 대상 두 개와 같은 이름 아래 있으면 안 된다 #}
           {% for g in targets | grouped %}
           <optgroup label="{{ g.label }}">
@@ -83,7 +86,10 @@
       {% endif %}
       {% endif %}
       <div class="top-spacer"></div>
-      {% if target %}<a class="btn ghost" href="{{ url_for('dash.report', tid=target.id) }}">보고서 내려받기</a>
+      {# 내려받기는 Word 다(11-21 사용자 지시). 마크다운·JSON 은 주소로 그대로 열린다 —
+         md 는 사람이 손보기 좋고 JSON 은 다른 도구가 읽는다 #}
+      {% if target %}<a class="btn ghost" href="{{ url_for('dash.report_docx', tid=target.id) }}">보고서 내려받기 <span class="sub small">Word</span></a>
+      <a class="btn ghost" href="{{ url_for('dash.report', tid=target.id) }}" title="손볼 수 있는 글자 형식(Markdown)">MD</a>
       <a class="btn ghost" href="{{ url_for('dash.report_json', tid=target.id) }}" title="다른 도구(보고서 자동화 등)가 읽는 형식">JSON</a>{% endif %}
       <a class="btn ghost icon" href="{{ url_for('dash.help', target=target.id if target else none) }}#{{ request.endpoint.split('.')[-1] if request.endpoint else '' }}"
          title="이 화면 사용법" aria-label="이 화면 사용법">
@@ -142,6 +148,6 @@
     </div>
   </div>
 </aside>
-<script src="{{ url_for('static', filename='app.js') }}"></script>
+<script src="{{ url_for('static', filename='app.js', v=ASSET) }}"></script>
 </body>
 </html>

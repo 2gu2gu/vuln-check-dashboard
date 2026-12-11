@@ -22,8 +22,19 @@
   </div>
   {# 숫자 칸 넷. 모듈 실행·보낸 요청 칸, 지난주 대비 변화·스파크라인, 결과 누적 추이 그림은 뺐다(사용자 결정 11-20) #}
   <div class="totals">
-    <div class="tot tot-main"><small>전체 결과</small><strong>{{ act.findings }}</strong>
-      <span class="sub small">미조치 {{ act.open }} · 검토 {{ ov.reviewed_pct }}%</span></div>
+    {# '전체 결과 N' 이 '취약점이 N개' 로 읽혔다(11-21 사용자 지적 2회).
+       같은 문제가 주소 52곳에서 나오면 건수는 52, 종류는 1이다 — 그 둘을 숫자로 갈라 준다 #}
+    <div class="tot tot-main"><small>문제 종류</small><strong>{{ act.kinds }}<span class="unit">가지</span></strong>
+      <span class="sub small">{{ act.findings - act.info - act.false }}곳에서 나옴 — 같은 문제도 자리마다 1건으로 셉니다
+        {%- if act.info %} · 참고 {{ act.info }}건{% endif %}
+        {%- if act.false %} · 오탐 {{ act.false }}건{% endif %}</span>
+      {% if act.false %}
+      {# 틀린 줄을 표시만 해 두면 표가 계속 그만큼 길어진다. 왜 틀렸는지는 모듈 코드와 테스트에 남는다 #}
+      <form method="post" action="{{ url_for('dash.findings_purge_false') }}" class="inline">
+        {{ csrf_field() }}<input type="hidden" name="back" value="{{ request.full_path }}">
+        <button class="btn ghost small" type="submit">오탐 {{ act.false }}건 지우기</button>
+      </form>
+      {% endif %}</div>
     <div class="tot"><small>Critical · High</small><strong>{{ crit + high }}</strong>
       <span class="sub small">Critical {{ crit }} · High {{ high }}</span>
       <span class="ratio"><i style="width: {{ ((crit + high) * 100 / (ov.total or 1)) | round(1) }}%"></i></span>
@@ -62,6 +73,7 @@
             {% for g in r.segments %}
             <a class="hs-seg sv-{{ g.severity }}" style="width: {{ g.pct }}%"
                href="{{ url_for('dash.results', target=r.target.id, severity=g.severity) }}"
+               data-filter-sev="{{ g.severity }}" data-filter-target="{{ r.target.id }}"
                title="{{ r.target.name }} · {{ SEVERITY_LABEL[g.severity] }} {{ g.n }}건">{{ g.n }}</a>
             {% endfor %}
           </div>
@@ -110,7 +122,7 @@
 
     <div class="chart-stack">
       <figure class="panel chart">
-        <figcaption>처리 상태별 <span class="sub">— 전체 결과</span></figcaption>
+        <figcaption>처리 상태별 <span class="sub">— 참고까지 포함한 모든 건수</span></figcaption>
         {# 도넛(레퍼런스 Mosaic 'Top Countries'): 가운데에 검토한 비율 #}
         {% set ns = namespace(acc=0, stops=[]) %}
         {% set st_total = bd.status | sum(attribute='n') %}
@@ -155,7 +167,6 @@
             <i class="cal-day k-final" aria-hidden="true"></i><span class="sub small">최종보고회</span>
             <i class="cal-day lv-0 today" aria-hidden="true"></i><span class="sub small">오늘</span></span>
         </div>
-        <p class="sub small cal-src">칸 색 = 팀 작업 기록(프로젝트 설정 <code>schedule.worklog</code>)과 대시보드 진단 기록 중 진한 쪽</p>
         <p class="cal-sum">
           작업한 날 <b>{{ cal.active_days }}</b>일 <span class="dot">·</span> 모듈 실행 <b>{{ cal.total_runs }}</b>번
           {% if cal.top %}<span class="dot">·</span> 가장 많이 한 날 <b>{{ cal.top.md | replace('-', '/') }}({{ cal.top.wd }})</b>{% endif %}
@@ -196,7 +207,8 @@
           <td><a href="{{ url_for('dash.results', target=r.target.id) }}">{{ r.target.name }}</a></td>
           <td class="sub">{{ tp.role_name(r.target.role) if tp else r.target.role }}</td>
           {% for s in severities %}
-          <td class="num">{% if r.counts[s] %}<a href="{{ url_for('dash.results', target=r.target.id, severity=s) }}">{{ r.counts[s] }}</a>{% else %}<span class="sub">0</span>{% endif %}</td>
+          <td class="num">{% if r.counts[s] %}<a href="{{ url_for('dash.results', target=r.target.id, severity=s) }}"
+             data-filter-sev="{{ s }}" data-filter-target="{{ r.target.id }}">{{ r.counts[s] }}</a>{% else %}<span class="sub">0</span>{% endif %}</td>
           {% endfor %}
           <td class="num"><b>{{ r.total }}</b></td>
         </tr>
@@ -241,7 +253,8 @@
       <thead><tr><th>심각도</th><th>항목</th><th>경로</th><th class="col-opt">모듈</th><th>ATT&CK</th><th>상태</th><th class="col-opt">발견</th></tr></thead>
       <tbody>
       {% for f in findings %}
-        <tr data-id="{{ f.id }}" tabindex="0">
+        <tr data-id="{{ f.id }}" tabindex="0"
+            data-sev="{{ f.severity }}" data-mod="{{ f.module_id }}" data-status="{{ f.status }}">
           <td>{{ sev(f.severity) }}</td>
           <td>{{ f.title }}</td>
           <td class="mono loc" title="{{ f.location }}">{{ f.path }}</td>

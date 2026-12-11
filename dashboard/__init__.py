@@ -86,6 +86,10 @@ def create_app(test_config=None):
         allowed = app.config["ALLOWED_HOSTS"]
         if host not in LOCAL_HOSTS and "*" not in allowed and host not in allowed:
             abort(400, "허용되지 않은 Host")
+        # MCP 입구는 폼이 아니라 JSON-RPC 다 — 토큰(Authorization)으로 가리므로 CSRF 칸이 없다.
+        # 다른 사이트가 몰래 보내는 POST 를 막는 것이 CSRF 인데, 여기는 애초에 토큰이 없으면 거절한다.
+        if request.path == "/mcp":
+            return None
         if request.method == "POST" and app.config["CSRF"]:
             sent = request.form.get("_csrf", "")
             if not sent or not secrets.compare_digest(sent, session.get("csrf", "")):
@@ -104,9 +108,21 @@ def create_app(test_config=None):
     def csrf_field():
         return Markup('<input type="hidden" name="_csrf" value="%s">' % escape(csrf_token()))
 
+    # 정적 파일 주소에 붙일 값 — **파일이 바뀌면 주소도 바뀌게** 한다. 안 그러면 브라우저가
+    # 옛 style.css·app.js 를 계속 써서, 고쳐 올려도 사람 화면만 그대로다
+    # (11-22 사용자: "확대 축소는 아직도 안 되네" — 서버는 새 파일인데 브라우저가 옛것을 쓰고 있었다)
+    def _asset_v():
+        newest = 0.0
+        static = Path(app.static_folder or "")
+        for name in ("style.css", "app.js", "campaign.js"):
+            f = static / name
+            if f.exists():
+                newest = max(newest, f.stat().st_mtime)
+        return str(int(newest)) or __version__
+
     app.jinja_env.globals.update(SEVERITY_LABEL=SEVERITY_LABEL, RUN_VERB=RUN_VERB, STATUSES=db.STATUSES, PROJECTS=app.config["PROJECTS"],
                                  csrf_token=csrf_token, csrf_field=csrf_field, VERSION=__version__,
-                                 wordlist_options=wordlists.available)
+                                 ASSET=_asset_v(), wordlist_options=wordlists.available)
 
     from .routes import bp, module_needs
     app.jinja_env.globals["module_needs"] = module_needs

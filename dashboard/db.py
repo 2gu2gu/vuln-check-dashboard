@@ -102,6 +102,10 @@ CREATE TABLE IF NOT EXISTS campaign_nodes (
     sub TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
+    -- 보드에 놓인 자리(자유 배치). -1 은 아직 안 정함 — '정렬' 이 놓아 준다
+    x REAL NOT NULL DEFAULT -1,
+    y REAL NOT NULL DEFAULT -1,
+    color TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS campaign_edges (
@@ -110,6 +114,7 @@ CREATE TABLE IF NOT EXISTS campaign_edges (
     src INTEGER NOT NULL REFERENCES campaign_nodes(id) ON DELETE CASCADE,
     dst INTEGER NOT NULL REFERENCES campaign_nodes(id) ON DELETE CASCADE,
     label TEXT NOT NULL DEFAULT '',
+    how TEXT NOT NULL DEFAULT '',
     UNIQUE (src, dst)
 );
 -- NVD 조회 결과. 버튼을 누를 때만 채운다(dashboard/cve.py)
@@ -117,6 +122,20 @@ CREATE TABLE IF NOT EXISTS nvd_cache (
     cpe TEXT PRIMARY KEY,
     body TEXT NOT NULL,
     fetched_at TEXT NOT NULL
+);
+-- 대시보드 자체의 설정 한 줄짜리들(MCP 토큰, 쓰기 스위치). 사람이 화면에서 켜고 끈다
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+-- MCP 로 누가 무엇을 불렀는지. 연결 탭에 그대로 보인다 — 바깥에서 들어온 손이라 기록을 남긴다
+CREATE TABLE IF NOT EXISTS mcp_calls (
+    id INTEGER PRIMARY KEY,
+    tool TEXT NOT NULL,
+    args TEXT NOT NULL DEFAULT '',
+    ok INTEGER NOT NULL DEFAULT 1,
+    summary TEXT NOT NULL DEFAULT '',
+    called_at TEXT NOT NULL
 );
 """
 
@@ -164,6 +183,27 @@ MIGRATIONS = [
     ("points", "status", "INTEGER NOT NULL DEFAULT 0"),
     ("points", "evidence", "TEXT NOT NULL DEFAULT ''"),
     ("points", "risk", "INTEGER NOT NULL DEFAULT 0"),
+    # 수사보드를 칸에서 **자유 배치**로 바꿨다(11-22 사용자 지시: 칸에 고정돼 자유도가 없다).
+    # 카드마다 놓인 자리를 들고 있는다. -1 은 아직 자리를 안 정했다는 뜻 — 그때는 '정렬' 이 놓는다
+    ("campaign_nodes", "x", "REAL NOT NULL DEFAULT -1"),
+    ("campaign_nodes", "y", "REAL NOT NULL DEFAULT -1"),
+    # 수사 지도(12-10): 선이 어디서 왔나(사람·자동·가설·끊김)와 목표마다 고른 색
+    ("campaign_edges", "how", "TEXT NOT NULL DEFAULT ''"),
+    ("campaign_nodes", "color", "TEXT NOT NULL DEFAULT ''"),
+]
+
+
+# 한 번만 하는 데이터 손질. 칸을 더하는 것(MIGRATIONS)과 달리 값 자체를 옮긴다.
+# 한 번 했는지는 app_settings 에 적어 두고 다시 하지 않는다 — 두 번 돌면 자리가 또 밀린다.
+ONCE = [
+    # 전술 띠를 260 에서 360 으로 넓혔다(11-22: 틈이 좁아 선이 카드에 가렸다). 이미 놓인
+    # 카드는 자리가 픽셀로 저장돼 있어, 같은 비율로 밀어 줘야 전과 같은 띠에 남는다.
+    ("lane_w_260_to_360",
+     "UPDATE campaign_nodes SET x = x * 360.0 / 260.0 WHERE x >= 0"),
+    # 선 출처 칸이 생기기 전에 그어진 선 — make_campaign 이 붙이는 근거 셋이면 자동, 아니면 사람
+    ("edge_how_backfill",
+     "UPDATE campaign_edges SET how = CASE WHEN label IN ('버전이 맞음', '같은 제품', '이걸로 가능') "
+     "THEN 'auto' ELSE 'human' END WHERE how = ''"),
 ]
 
 
@@ -173,4 +213,9 @@ def init_db():
     for table, col, ddl in MIGRATIONS:
         if col not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    done = {r["key"] for r in db.execute("SELECT key FROM app_settings")}
+    for key, sql in ONCE:
+        if key not in done:
+            db.execute(sql)
+            db.execute("INSERT INTO app_settings (key, value) VALUES (?, 'done')", [key])
     db.commit()

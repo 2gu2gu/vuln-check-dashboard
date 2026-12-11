@@ -35,6 +35,9 @@ def html(body):
     ("<p>vcdTOKEN&#39;&quot;&lt;&gt;</p>", "potential", "html"),
     ("<p>vcdTOKEN</p>", "potential", "html"),
     ("<p>nothing</p>", "safe", ""),
+    # 주소에 넣은 값이 퍼센트 인코딩된 채로 제 데이터에 적힌 것은 화면에 그린 게 아니다(11-21 실측:
+    # 관리자 웹 `/users/{userId}` 등 네 곳이 이 모양으로 '잠재' 가 됐다)
+    ('{"c":["","users","vcdTOKEN%27%22%3C%3E"]}', "safe", "encoded"),
 ])
 def test_judge_reflection(body, verdict, ctx):
     v, c, _ = probe.judge_reflection(body, "vcdTOKEN", "vcdTOKEN'\"<>")
@@ -120,7 +123,8 @@ def test_probe_flow_and_dedupe(app, client, seeded, monkeypatch):
     data = {"target_id": tid, "module_id": "reflection_check", "confirm": "yes",
             "point": [ids["category"], ids["level"], ids["title"]]}
     page = client.post("/surface/probe", data=data, follow_redirects=True).get_data(as_text=True)
-    assert "취약 1 · 잠재 1 · 안전 0, 건너뜀 1" in page  # POST(title)는 기본값 GET 이라 안 보냄
+    # POST(title)는 기본값 GET 이라 안 보냄. '확인 못 함' 은 11-21 에 생긴 넷째 판정이다
+    assert "취약 1 · 잠재 1 · 안전 0 · 확인 못 함 0, 건너뜀 1" in page
 
     with app.app_context():
         db = get_db()
@@ -140,16 +144,15 @@ def test_probe_flow_and_dedupe(app, client, seeded, monkeypatch):
     assert "입력값이 그대로 반사됨" in client.get(f"/?target={tid}").get_data(as_text=True)
 
 
-def test_probe_requires_confirm_and_points(client, seeded, monkeypatch):
+def test_probe_needs_points_but_no_confirm_box(client, seeded, monkeypatch):
+    """확인 칸은 뺐다(11-21) — 그래도 고른 지점이 없으면 돌지 않는다."""
     tid, ids = seeded
     calls = []
     monkeypatch.setattr(core, "fetch", lambda url, **kw: calls.append(url))
-    page = client.post("/surface/probe", data={"target_id": tid, "module_id": "reflection_check",
-                                               "point": [ids["category"]]}, follow_redirects=True).get_data(as_text=True)
-    assert "체크해야" in page
-    page = client.post("/surface/probe", data={"target_id": tid, "module_id": "reflection_check", "confirm": "yes"},
+    page = client.post("/surface/probe", data={"target_id": tid, "module_id": "reflection_check"},
                        follow_redirects=True).get_data(as_text=True)
     assert "지점을 고르세요" in page and calls == []
+    assert 'name="confirm"' not in page
 
 
 def test_probe_module_not_runnable_from_modules_tab(client, seeded):
@@ -251,7 +254,9 @@ def test_surface_explains_when_no_parameters(app, client):
                 data={"target_id": tid, "urls": "https://sesacedu.store/login"}, follow_redirects=True)
     html = client.get(f"/targets?target={tid}").get_data(as_text=True)
     assert "고를 수 있는 지점이 없습니다" in html
-    assert 'id="pick-all"' in html and 'class="panel probe-bar" hidden' in html
+    # 파라미터가 없어도 주소 단위 모듈(보안 헤더·정보 노출)은 돌릴 수 있어 막대는 띄운다(11-20)
+    assert 'id="pick-all"' in html and 'class="panel probe-bar" hidden' not in html
+    assert 'data-unit="endpoint"' in html
 
 
 def test_surface_shows_the_bar_once_a_parameter_exists(app, client):
@@ -305,7 +310,7 @@ def test_run_button_sits_outside_the_folded_body(client, seeded):
     assert 'form="run-surface_collect"' in quick and ">수집</button>" in quick
     assert 'id="run-surface_collect"' in body and "<button" not in body
     # 능동 모듈의 '자체 환경 확인' 도 접힌 쪽에 있고 같은 폼으로 간다
-    assert 'name="confirm" value="yes" form="run-surface_collect"' in quick
+    assert 'form="run-surface_collect"' in quick      # 확인 칸은 뺐다(11-21) — 실행 단추는 접힌 몸통 밖
     probe = re.search(r'data-mod="xss_probe".*?</article>', page, re.S).group(0)
     assert "지점 골라 점검" in probe.split('class="mod-body"', 1)[0]
 
